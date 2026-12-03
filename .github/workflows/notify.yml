@@ -1,18 +1,8 @@
-name: Telegram Notify
-
+name: Notify
 on:
   workflow_dispatch:
-
 jobs:
-  notify:
+  send:
     runs-on: ubuntu-latest
     steps:
-      - name: Send Telegram Message
-        env:
-          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          TS=$(TZ="Asia/Taipei" date "+%Y-%m-%d %H:%M:%S")
-          curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-            -d "chat_id=${CHAT_ID}" \
-            --data-urlencode "text=主動通知測試成功！這是我的 Telegram 作業。發送時間：${TS}"
+      - run: curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" -d "chat_id=${{ secrets.TELEGRAM_CHAT_ID }}" --data-urlencode "text=主動通知測試成功！這是我的 Telegram 作業。發送時間：$(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M:%S')"

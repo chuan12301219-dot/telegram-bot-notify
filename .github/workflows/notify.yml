@@ -1,4 +1,4 @@
-
+import os
 import json
 import re
 import html
@@ -6,34 +6,41 @@ import urllib.request
 import urllib.parse
 from datetime import datetime, timezone, timedelta
 
-# Telegram 設定
-token = "請填入你的完整Token"
-chat_id = "8143357407"
+# 從環境變數讀取（建議搭配 GitHub Secrets）
+token = os.environ.get("TELEGRAM_TOKEN", "").strip()
+chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+
+if not token or not chat_id:
+    raise ValueError("缺少 TELEGRAM_TOKEN 或 TELEGRAM_CHAT_ID 環境變數")
 
 # 取得台灣時間
 tw_tz = timezone(timedelta(hours=8))
 now_tw = datetime.now(tw_tz).strftime("%Y-%m-%d %H:%M:%S")
 
-# Telegram 自動傳送訊息
-def send_telegram(message):
-    tg_url = f"https://api.telegram.org/bot{token}/sendMessage"
 
+def send_telegram(message: str) -> None:
+    # Telegram 單則訊息上限為 4096 字元
+    if len(message) > 4000:
+        message = message[:3990] + "\n...(已截斷)"
+
+    tg_url = f"https://api.telegram.org/bot{token}/sendMessage"
     data = urllib.parse.urlencode({
         "chat_id": chat_id,
-        "text": message
+        "text": message,
+        "disable_web_page_preview": "true",
     }).encode("utf-8")
 
     req = urllib.request.Request(tg_url, data=data)
-
     with urllib.request.urlopen(req, timeout=30) as response:
+        result = json.loads(response.read().decode("utf-8"))
+        if not result.get("ok"):
+            raise RuntimeError(f"Telegram API 回傳失敗：{result}")
         print("Telegram 發送成功")
 
 
 # ==========================================
 # 任務一：Open-Meteo 每日最高降雨機率
 # ==========================================
-
-# 查詢地點：新北市板橋區
 lat = 25.0169
 lon = 121.4628
 
@@ -49,65 +56,57 @@ failed = False
 
 try:
     with urllib.request.urlopen(weather_url, timeout=30) as response:
-        weather_data = json.loads(
-            response.read().decode("utf-8")
-        )
+        weather_data = json.loads(response.read().decode("utf-8"))
 
-    rain_prob = weather_data["daily"][
-        "precipitation_probability_max"
-    ][0]
-
+    rain_prob = weather_data["daily"]["precipitation_probability_max"][0]
     if rain_prob is None:
         raise ValueError("無法取得降雨機率")
 
     print(f"今日最高降雨機率：{rain_prob}%")
 
-    # 降雨機率超過60%才傳送通知
     if rain_prob > 60:
         rain_msg = (
             f"☔ 今日帶傘提醒\n\n"
             f"📅 時間：{now_tw}\n"
             f"📍 地點：新北市板橋區\n"
             f"🌧️ 最高降雨機率：{rain_prob}%\n\n"
-            f"今日降雨機率超過60%，"
-            f"出門請記得帶雨傘！"
+            f"今日降雨機率超過60%，出門請記得帶雨傘！"
         )
-
         send_telegram(rain_msg)
-
     else:
         print("降雨機率未超過60%，不發送帶傘通知")
 
-except Exception:
+except Exception as e:
     failed = True
-    print("天氣查詢或通知失敗")
+    print(f"天氣查詢或通知失敗：{e}")
 
 
 # ==========================================
 # 任務二：台灣停班停課訊息
 # ==========================================
-
 typhoon_url = "https://www.dgpa.gov.tw/typh/daily/nds.html"
 
 try:
     req = urllib.request.Request(
         typhoon_url,
-        headers={"User-Agent": "Mozilla/5.0"}
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            )
+        },
     )
 
     with urllib.request.urlopen(req, timeout=30) as response:
-        page = response.read().decode(
-            "utf-8", errors="replace"
-        )
+        page = response.read().decode("utf-8", errors="replace")
 
-    # 移除網頁程式碼及HTML標籤
     page = re.sub(
         r"<(script|style)\b[^>]*>.*?</\1>",
         "",
         page,
-        flags=re.S | re.I
+        flags=re.S | re.I,
     )
-
     clean_text = re.sub(r"<[^>]+>", " ", page)
     clean_text = html.unescape(clean_text)
     clean_text = re.sub(r"\s+", " ", clean_text).strip()
@@ -115,24 +114,15 @@ try:
     if not clean_text:
         raise ValueError("無法取得公告內容")
 
-    if (
-        "無停班停課訊息" in clean_text
-        or "目前無停班停課" in clean_text
-    ):
+    if "無停班停課訊息" in clean_text or "目前無停班停課" in clean_text:
         typhoon_msg = "✅ 官方網頁顯示目前無停班停課訊息。"
-
     else:
-        typhoon_msg = (
-            "📋 官方網頁公告摘要：\n"
-            + clean_text[:2500]
-        )
+        typhoon_msg = "📋 官方網頁公告摘要：\n" + clean_text[:800]
 
-except Exception:
+except Exception as e:
     failed = True
-    typhoon_msg = (
-        "⚠️ 目前無法取得停班停課資訊，"
-        "請直接查看官方網站。"
-    )
+    print(f"停班停課查詢失敗：{e}")
+    typhoon_msg = "⚠️ 目前無法取得停班停課資訊，請直接查看官方網站。"
 
 message = (
     f"📢 台灣停班停課資訊\n\n"
@@ -142,7 +132,11 @@ message = (
     f"實際停班停課情形以官方公告為準。"
 )
 
-send_telegram(message)
+try:
+    send_telegram(message)
+except Exception as e:
+    failed = True
+    print(f"停班停課通知發送失敗：{e}")
 
 if failed:
     raise SystemExit(1)

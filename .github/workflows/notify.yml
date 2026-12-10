@@ -1,130 +1,75 @@
-import datetime
-import json
 import os
-import urllib.parse
+import json
+import re
 import urllib.request
-from zoneinfo import ZoneInfo
+import urllib.parse
+from datetime import datetime, timezone, timedelta
 
-# ====== 請填入你的 Telegram Bot Token 與 Chat ID ======
-BOT_TOKEN = "YOUR_BOT_TOKEN"
-CHAT_ID = "YOUR_CHAT_ID"
+# 1. 讀取 Telegram Token 與 Chat ID（沿用你已設定好的 GitHub Secrets，最安全）
+# 若老師硬性要求直接寫死在程式內，才改成：token = "你的Token" / chat_id = "9227521793"
+token = os.environ["TELEGRAM_BOT_TOKEN"]
+chat_id = os.environ["TELEGRAM_CHAT_ID"]
 
-# ====== 指定地點座標（預設：新北市板橋區）======
-LOCATION_NAME = "板橋區"
-LATITUDE = 25.0143
-LONGITUDE = 121.4672
-RAIN_THRESHOLD = 60
+# 取得台灣時間 (UTC+8)
+tw_tz = timezone(timedelta(hours=8))
+now_tw = datetime.now(tw_tz).strftime("%Y-%m-%d %H:%M:%S")
 
+# ==========================================
+# 任務一：取得 Open-Meteo 每日最高降雨機率（預設：新北市 25.0169, 121.4628）
+# ==========================================
+lat = 25.0169
+lon = 121.4628
+weather_url = (
+    f"https://api.open-meteo.com/v1/forecast?"
+    f"latitude={lat}&longitude={lon}&daily=precipitation_probability_max&timezone=Asia%2FTaipei"
+)
 
-def fetch_json(url: str, timeout: int = 15):
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Telegram-Notify-Bot)"
-        },
+req_weather = urllib.request.urlopen(weather_url, timeout=15)
+weather_data = json.loads(req_weather.read().decode("utf-8"))
+# 取得今日（索引 0）最高降雨機率
+rain_prob = weather_data["daily"]["precipitation_probability_max"][0]
+
+# 判斷是否超過 60%
+if rain_prob is not None and rain_prob > 60:
+    rain_msg = f"☔ 降雨機率高達 {rain_prob}%（超過 60%），出門請記得帶傘！"
+else:
+    rain_msg = f"🌤️ 今日最高降雨機率為 {rain_prob}%（未超過 60%），暫不需特別帶傘。"
+
+# ==========================================
+# 任務二：取得台灣行政院人事行政總處 停班停課訊息
+# ==========================================
+typhoon_url = "https://www.dgpa.gov.tw/typh/daily/nds.html"
+try:
+    req_typhoon = urllib.request.Request(
+        typhoon_url, headers={"User-Agent": "Mozilla/5.0"}
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    html = urllib.request.urlopen(req_typhoon, timeout=15).read().decode("utf-8")
+    # 去除 HTML 標籤並整理文字
+    clean_text = re.sub(r"<[^>]+>", " ", html)
+    clean_text = re.sub(r"\s+", " ", clean_text)
 
-
-def get_max_rain_probability(lat: float, lon: float) -> tuple[str, int]:
-    tz_name = "Asia/Taipei"
-    today_str = datetime.datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
-    params = urllib.parse.urlencode({
-        "latitude": lat,
-        "longitude": lon,
-        "hourly": "precipitation_probability",
-        "timezone": tz_name,
-        "forecast_days": 2,
-    })
-    url = f"https://api.open-meteo.com/v1/forecast?{params}"
-    data = fetch_json(url)
-
-    times = data.get("hourly", {}).get("time", [])
-    probs = data.get("hourly", {}).get("precipitation_probability", [])
-
-    today_probs = [
-        p for t, p in zip(times, probs)
-        if t.startswith(today_str) and p is not None
-    ]
-    max_prob = max(today_probs) if today_probs else 0
-    return today_str, int(max_prob)
-
-
-def get_work_school_suspension() -> list[str]:
-    """
-    查詢台灣停班停課公開資料。
-    由於政府公開資料連結或欄位偶爾會調整，這裡做多來源容錯處理，
-    查不到或無停班停課時回傳空清單，不會讓整支程式中斷。
-    """
-    candidate_urls = [
-        # 政府資料開放平臺常見的人事行政總處停班停課 JSON 端點
-        "https://www.dgpa.gov.tw/typh/daily/nds.json",
-        "https://alerts.ncdr.nat.gov.tw/api/datastore/json/16",
-    ]
-
-    findings = []
-    for url in candidate_urls:
-        try:
-            raw = fetch_json(url, timeout=10)
-            text_dump = json.dumps(raw, ensure_ascii=False)
-            # 若回傳內容包含縣市與停止上班上課相關字樣，擷取重點片段
-            if isinstance(raw, list) and raw:
-                for item in raw[:20]:
-                    s = json.dumps(item, ensure_ascii=False)
-                    if any(k in s for k in ["停止上班", "停止上課", "停班", "停課"]):
-                        findings.append(s[:180])
-                if findings:
-                    return findings[:8]
-            elif isinstance(raw, dict):
-                if any(k in text_dump for k in ["停止上班", "停止上課", "停班", "停課"]):
-                    findings.append(text_dump[:250])
-                    return findings
-        except Exception:
-            continue
-
-    return []
-
-
-def send_telegram_message(text: str) -> None:
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    payload = urllib.parse.urlencode({
-        "chat_id": CHAT_ID,
-        "text": text,
-    }).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, method="POST")
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
-        if not result.get("ok"):
-            raise RuntimeError(f"Telegram 發送失敗：{result}")
-
-
-def main() -> None:
-    now_tw = datetime.datetime.now(ZoneInfo("Asia/Taipei"))
-    date_str, max_rain = get_max_rain_probability(LATITUDE, LONGITUDE)
-
-    lines = [
-        f"📅 日期：{date_str}（更新：{now_tw.strftime('%H:%M:%S')}）",
-        f"📍 地點：{LOCATION_NAME} 最高降雨機率：{max_rain}%",
-    ]
-
-    if max_rain > RAIN_THRESHOLD:
-        lines.append(f"☔ 帶傘通知：今日最高降雨機率超過 {RAIN_THRESHOLD}%，出門記得帶傘！")
+    if "無停班停課訊息" in clean_text or "目前無停班停課" in clean_text:
+        typhoon_msg = "✅ 台灣目前無停班停課訊息，正常上班上課。"
     else:
-        lines.append(f"🌤️ 降雨提醒：今日最高降雨機率未超過 {RAIN_THRESHOLD}%。")
+        # 擷取網頁中與停班停課相關的公告段落
+        match = re.search(r"天然災害停止上班及上課情形(.{0,180})", clean_text)
+        summary = match.group(1).strip() if match else "請至人事行政總處官網確認最新縣市公告。"
+        typhoon_msg = f"⚠️ 停班停課動態：{summary}\n網址：{typhoon_url}"
+except Exception as e:
+    typhoon_msg = f"ℹ️ 停班停課網頁查詢異常，請直接查看：{typhoon_url}"
 
-    suspensions = get_work_school_suspension()
-    lines.append("")
-    lines.append("🏫 台灣停班停課訊息：")
-    if suspensions:
-        for entry in suspensions:
-            lines.append(f"• {entry}")
-    else:
-        lines.append("• 目前查無最新停班停課公告（或各地皆正常上班上課）。")
+# ==========================================
+# 組合訊息並透過 Telegram Bot 自動傳送
+# ==========================================
+message = (
+    f"📅 每日自動生活推播（{now_tw}）\n\n"
+    f"【一、新北市降雨預報】\n{rain_msg}\n\n"
+    f"【二、台灣停班停課訊息】\n{typhoon_msg}"
+)
 
-    message = "\n".join(lines)
-    send_telegram_message(message)
+tg_url = f"https://api.telegram.org/bot{token}/sendMessage"
+data = urllib.parse.urlencode({"chat_id": chat_id, "text": message}).encode("utf-8")
+req_tg = urllib.request.Request(tg_url, data=data)
 
-
-if __name__ == "__main__":
-    main()
+with urllib.request.urlopen(req_tg) as response:
+    print("發送成功：", response.read().decode("utf-8"))

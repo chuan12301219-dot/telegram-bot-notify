@@ -8,8 +8,8 @@ import urllib.error
 from datetime import datetime, timezone, timedelta
 
 # Telegram 設定
-token = "8816267532:AAGjz9LdKjQ6fmCVvjXKmQhkkAc96FDc9iU"
-chat_id = "8143357407"
+token = "8367626393:AAGLwl9Mzl06rGWRJz3_ym1cYc5WJj2_YzA"
+chat_id = "51548995"
 
 # 台灣時間
 tw_tz = timezone(timedelta(hours=8))

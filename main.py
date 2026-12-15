@@ -8,7 +8,7 @@ import urllib.error
 from datetime import datetime, timezone, timedelta
 
 # Telegram 設定
-token = "請填入你的新Token"
+token = "8816267532:AAGjz9LdKjQ6fmCVvjXKmQhkkAc96FDc9iU"
 chat_id = "8143357407"
 
 # 台灣時間
